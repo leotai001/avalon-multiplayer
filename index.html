@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Avalon Multiplayer (連線版)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        :root { --color-wine:#5c162e; --color-gold:#c5a059; --color-ink:#1f2022; }
+        body { background: linear-gradient(135deg, #2a211c, #1a1412); color:#ebdcb2; font-family:'serif'; user-select:none; -webkit-user-select:none; }
+        .parchment { background: linear-gradient(180deg, #d8cca6 0%, #c4b68e 100%); color:var(--color-ink); box-shadow:0 10px 25px rgba(0,0,0,0.5), inset 0 0 20px rgba(100,80,50,0.3); border:2px solid var(--color-gold); filter:sepia(0.3); }
+        .wood-panel { background: linear-gradient(180deg, #4a3424 0%, #2e2016 100%); border:1px solid #75523a; box-shadow:0 5px 15px rgba(0,0,0,0.8); }
+        .glass-panel { background: rgba(40,30,25,0.85); backdrop-filter: blur(8px); border:1px solid rgba(197,160,89,0.3); box-shadow:0 8px 32px rgba(0,0,0,0.5); border-radius: 0.5rem; }
+        .btn-game { transition:all 0.2s; }
+        .btn-game:active { transform:scale(0.95); }
+        .hidden-el { display:none !important; }
+        .cb-container { display: flex; align-items: center; cursor: pointer; user-select: none; margin-bottom: 8px;}
+        .cb-container input { position: absolute; opacity: 0; cursor: pointer; height: 0; width: 0; }
+        .checkmark { height: 20px; width: 20px; background-color: #374151; border: 1px solid #9CA3AF; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; margin-right: 10px;}
+        .cb-container input:checked ~ .checkmark { background-color: #CA8A04; border-color: #EAB308; }
+        .checkmark:after { content: ""; display: none; width: 6px; height: 12px; border: solid white; border-width: 0 2px 2px 0; transform: rotate(45deg); margin-top: -2px;}
+        .cb-container input:checked ~ .checkmark:after { display: block; }
+
+        /* Role Images */
+        .role-img-box { width: 140px; height: 140px; border-radius: 50%; border: 4px solid var(--color-gold); object-fit: cover; background: #000; display:flex; align-items:center; justify-content:center; font-size: 4rem; overflow: hidden; margin: 0 auto 10px; box-shadow: 0 5px 15px rgba(0,0,0,0.8); }
+        .role-img-box img { width: 100%; height: 100%; object-fit: cover; }
+        
+        #overlay-loading { inset:0; background:rgba(0,0,0,0.9); z-index:9999; display:flex; justify-content:center; align-items:center; flex-direction:column; position:absolute; }
+    </style>
+</head>
+<body class="h-screen w-screen flex flex-col overflow-hidden text-sm md:text-base">
+    <div id="app" class="relative w-full h-full max-w-md mx-auto flex flex-col overflow-hidden bg-[url('https://picsum.photos/800/1200?blur=10')] bg-cover bg-center">
+        <div class="absolute inset-0 bg-black/60"></div>
+        
+        <!-- Loading Overlay -->
+        <div id="overlay-loading" class="hidden-el">
+            <i class="fa-solid fa-circle-notch fa-spin text-4xl text-yellow-500 mb-4"></i>
+            <div id="loading-text" class="text-white">載入中...</div>
+            <button id="btn-cancel-conn" onclick="location.reload()" class="hidden-el mt-6 text-gray-400 underline">取消</button>
+        </div>
+
+        <!-- 1. Lobby (Home) -->
+        <div id="screen-home" class="relative z-10 flex flex-col items-center justify-center h-full p-6 text-center">
+            <h1 class="text-4xl text-yellow-500 font-bold mb-2 shadow-black drop-shadow-lg">🏰 Avalon Net</h1>
+            <p class="text-gray-300 mb-8 whitespace-pre-line text-xs">P2P 多人連線版 (5~10 人)<br>無須伺服器，一人建房即可</p>
+
+            <input type="text" id="my-name" placeholder="輸入你的暱稱" class="w-full max-w-xs p-3 mb-6 rounded glass-panel text-yellow-100 text-center text-lg outline-none focus:bg-gray-800" value="">
+
+            <button onclick="createRoom()" class="btn-game w-full max-w-xs p-4 parchment rounded-xl font-bold text-lg mb-4">👑 建立新房間 (房主)</button>
+            
+            <div class="w-full max-w-xs border-t border-gray-600 my-4"></div>
+            
+            <input type="text" id="join-room-id" placeholder="輸入房間代碼" class="w-full max-w-xs p-3 mb-2 rounded glass-panel text-yellow-100 text-center text-lg font-mono outline-none focus:bg-gray-800" style="text-transform: uppercase;">
+            <button onclick="joinRoom()" class="btn-game w-full max-w-xs p-4 bg-gray-800 text-white rounded-xl font-bold text-lg border border-gray-600">🤝 加入房間</button>
+        </div>
+
+        <!-- 2. Room Waiting -->
+        <div id="screen-room" class="hidden-el relative z-10 flex flex-col h-full p-6 text-center">
+            <h2 class="text-2xl text-yellow-500 font-bold mb-2 mt-4">房間大廳</h2>
+            <div class="glass-panel p-2 mb-4 bg-black/50 cursor-pointer active:bg-gray-800 transition-colors" onclick="copyRoomId()">
+                <span class="text-gray-400 text-xs">房間代碼 (點擊複製)：</span><br>
+                <span id="ui-room-id" class="text-3xl font-mono font-bold text-white tracking-widest">XXXXX</span>
+            </div>
+            
+            <div id="host-opts" class="hidden-el glass-panel p-3 w-full text-left mb-4 text-xs font-bold text-gray-200">
+                <div class="mb-2 text-yellow-500">進階規則 (僅房主可設定)：</div>
+                <label class="cb-container"><input type="checkbox" id="opt-pm" checked onchange="hostUpdateOpts()"><span class="checkmark"></span>加入：派西維爾 & 莫甘娜</label>
+                <label class="cb-container"><input type="checkbox" id="opt-mo" onchange="hostUpdateOpts()"><span class="checkmark"></span>加入：莫德雷德(隱身)</label>
+                <label class="cb-container"><input type="checkbox" id="opt-ob" onchange="hostUpdateOpts()"><span class="checkmark"></span>加入：奧伯倫(孤立)</label>
+                <label class="cb-container"><input type="checkbox" id="opt-lady" onchange="hostUpdateOpts()"><span class="checkmark"></span>加入：湖中女神 <span class="text-yellow-400">(7人以上)</span></label>
+            </div>
+            <div id="client-opts-view" class="glass-panel p-2 mb-4 text-xs text-gray-400">連線中...</div>
+
+            <div class="flex-1 overflow-y-auto w-full glass-panel p-4 text-left">
+                <h3 class="text-yellow-500 font-bold mb-2">已連線玩家 (<span id="ui-room-count">0</span> / 10)</h3>
+                <ul id="ui-room-players" class="space-y-2 font-bold text-gray-200"></ul>
+            </div>
+
+            <button id="btn-start-game" onclick="hostStartGame()" class="hidden-el btn-game w-full p-4 parchment rounded-xl font-bold text-lg mt-4 shrink-0">🗡️ 開始遊戲</button>
+            <div id="wait-start-msg" class="text-gray-400 mt-4 text-sm font-bold">等待房主開始遊戲...</div>
+        </div>
+
+        <!-- 3. Main Board -->
+        <div id="screen-board" class="hidden-el relative z-10 flex flex-col h-full w-full">
+            <div class="wood-panel p-3 flex flex-col shrink-0 z-20">
+                <div class="flex justify-between mb-1 items-center">
+                    <span class="text-yellow-500 font-bold">回合 <span id="ui-round">1</span>/5</span>
+                    <button onclick="showRoleOverlay()" class="bg-gray-800 px-2 py-1 rounded text-xs border border-gray-600 text-blue-300"><i class="fa-solid fa-eye"></i> 看身分</button>
+                    <span class="text-red-400 text-xs">失敗紀錄: <span id="ui-hammer">0</span>/5</span>
+                </div>
+                <div class="flex justify-between mt-2" id="ui-mission-track"></div>
+            </div>
+            
+            <div class="flex-1 overflow-y-auto p-4 flex flex-col relative z-20">
+                <div class="glass-panel p-4 rounded-xl mb-4 text-center">
+                    <h3 class="text-gray-300 text-sm mb-1">👑 當前指揮官</h3>
+                    <div id="ui-leader" class="text-2xl text-yellow-500 font-bold mb-2"></div>
+                    <div class="text-xs text-gray-400">本回合需委派 <span id="ui-needs" class="text-white font-bold px-1 rounded bg-gray-700"></span> 人出任務</div>
+                </div>
+                <!-- 玩家列表選項 -->
+                <div id="ui-players-list" class="space-y-2 mb-4"></div>
+                <!-- 歷史紀錄迷你窗 -->
+                <div id="ui-logs" class="mt-4 p-2 bg-black/40 rounded text-xs text-gray-400 max-h-32 overflow-y-auto empty:hidden"></div>
+                <div class="pb-24"></div> 
+            </div>
+            
+            <div class="absolute bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-black via-black/80 to-transparent z-30 flex justify-center w-full min-h-[100px]" id="ui-board-actions"></div>
+
+            <!-- Overlays -->
+            <div id="overlay-action" class="absolute inset-0 z-40 bg-black/90 flex flex-col justify-center items-center p-6 hidden-el">
+                
+                <!-- Role Reveal -->
+                <div id="action-role" class="hidden-el parchment rounded-xl p-6 text-center w-full max-w-xs relative">
+                    <div class="text-gray-700 font-bold border-b border-gray-400 pb-2 mb-4">你的真實身分</div>
+                    <div class="role-img-box" id="role-img-box"></div>
+                    <div id="role-name" class="text-3xl font-bold text-[var(--color-wine)] mb-2"></div>
+                    <div id="role-align" class="text-xs font-bold rounded-full px-2 py-1 inline-block mb-4 text-white shadow"></div>
+                    <div id="role-info" class="text-sm text-gray-800 bg-black/5 p-3 rounded min-h-[60px] flex items-center justify-center font-bold"></div>
+                    <button onclick="$('overlay-action').classList.add('hidden-el')" class="btn-game mt-6 w-full p-3 bg-gray-800 text-white rounded font-bold shadow-lg">記住了，關閉</button>
+                </div>
+
+                <!-- Team Vote Phase -->
+                <div id="action-vote" class="hidden-el parchment rounded-xl p-6 text-center w-full max-w-xs">
+                    <div class="text-gray-700 font-bold mb-4 text-xl">隊伍公投表決</div>
+                    <div class="text-xs text-gray-500 mb-2">目前提名的出任務隊伍：</div>
+                    <div id="vote-team-members" class="text-[var(--color-wine)] font-bold mb-6 bg-white/40 p-2 rounded text-lg"></div>
+                    <div id="vote-btns" class="flex gap-4">
+                        <button onclick="sendAction('VOTE_TEAM', true)" class="btn-game flex-1 p-4 bg-green-700 text-white rounded-xl font-bold shadow-lg text-lg">✅ 贊成</button>
+                        <button onclick="sendAction('VOTE_TEAM', false)" class="btn-game flex-1 p-4 bg-red-700 text-white rounded-xl font-bold shadow-lg text-lg">❌ 反對</button>
+                    </div>
+                    <div id="vote-wait" class="hidden-el text-gray-600 font-bold mt-4">已投票，等待其他人...</div>
+                </div>
+
+                <!-- Quest Vote Phase -->
+                <div id="action-quest" class="hidden-el parchment rounded-xl p-6 text-center w-full max-w-xs">
+                    <div class="text-gray-700 font-bold mb-4 text-xl">執行出任務</div>
+                    <p id="quest-warning" class="text-xs text-red-800 mb-6 font-bold bg-red-100 p-2 rounded"></p>
+                    <div id="quest-btns" class="flex flex-col gap-4">
+                        <button onclick="sendAction('VOTE_QUEST', true)" class="btn-game w-full p-4 bg-blue-700 text-white rounded-xl font-bold shadow-lg flex justify-between tracking-widest text-lg"><span>任務成功</span><span>🏆</span></button>
+                        <button id="btn-quest-fail" onclick="sendAction('VOTE_QUEST', false)" class="btn-game w-full p-4 bg-red-800 text-white rounded-xl font-bold shadow-lg flex justify-between border border-red-900 tracking-widest text-lg"><span>任務失敗</span><span>💀</span></button>
+                    </div>
+                    <div id="quest-wait" class="hidden-el text-gray-600 font-bold mt-4">已暗投，等待其他人...</div>
+                </div>
+
+                <!-- General Wait Status -->
+                <div id="action-status" class="hidden-el parchment rounded-xl p-6 text-center w-full max-w-xs">
+                    <i class="fa-solid fa-hourglass-half fa-spin text-4xl text-[var(--color-wine)] mb-4"></i>
+                    <h2 class="text-xl font-bold text-gray-800 mb-2" id="status-title">等待中</h2>
+                    <p class="text-sm text-gray-600" id="status-desc">等待隊長或其他玩家操作...</p>
+                </div>
+
+                <!-- Assassin Phase -->
+                <div id="action-assassin" class="hidden-el parchment rounded-xl p-6 text-center w-full max-w-xs">
+                    <div class="text-[var(--color-wine)] font-bold text-xl mb-2">🗡️ 刺殺階段</div>
+                    <p class="text-sm text-gray-800 font-bold mb-4">好人完成三次任務！請刺客自行選擇一名玩家刺殺。若選中梅林，壞人逆轉勝利！</p>
+                    <div id="assassin-targets" class="flex flex-col gap-2 max-h-48 overflow-y-auto mb-4"></div>
+                    <div id="assassin-wait" class="hidden-el text-gray-600 font-bold"><i class="fa-solid fa-hourglass-half fa-spin mr-2"></i>等待刺客作出決定...</div>
+                </div>
+
+                <!-- Lady of the Lake Phase -->
+                <div id="action-lady" class="hidden-el parchment rounded-xl p-6 text-center w-full max-w-xs">
+                    <div class="text-blue-900 font-bold text-xl mb-2">💙 湖中女神</div>
+                    <p class="text-sm text-gray-800 font-bold mb-4">請持有者選擇一名玩家查驗其陣營屬性（好人或壞人）。</p>
+                    <div id="lady-targets" class="flex flex-col gap-2 max-h-48 overflow-y-auto mb-4"></div>
+                    <div id="lady-wait" class="hidden-el text-gray-600 font-bold"><i class="fa-solid fa-hourglass-half fa-spin mr-2"></i>等待女神持有者作出決定...</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 4. Game Over -->
+        <div id="screen-gameover" class="hidden-el relative z-50 bg-black flex flex-col h-full p-6 text-center items-center justify-center">
+            <h1 id="go-title" class="text-5xl font-bold mb-2 animate-pop"></h1>
+            <p id="go-desc" class="text-gray-300 mb-8"></p>
+            <div id="go-roles" class="w-full space-y-2 mb-8 glass-panel p-4 rounded text-left overflow-y-auto max-h-64"></div>
+            <button onclick="location.reload()" class="btn-game w-full max-w-xs p-4 bg-yellow-600 text-white rounded-xl font-bold">離開房間</button>
+        </div>
+    </div>
+
+    <script>
+        window.onerror = function(msg, url, line, col, error) {
+            alert("系統錯誤: " + msg + " (行號: " + line + ")");
+        };
+        const $ = id => document.getElementById(id);
+        const hide = id => $(id).classList.add('hidden-el');
+        const show = id => $(id).classList.remove('hidden-el');
+        const showL = (txt, showCancel=false) => { show('overlay-loading'); $('loading-text').innerText=txt; if(showCancel)show('btn-cancel-conn');else hide('btn-cancel-conn'); }
+        const hideL = () => hide('overlay-loading');
+
+        function shuffle(array) {
+            const crypto = window.crypto || window.msCrypto;
+            for (let i = array.length - 1; i > 0; i--) {
+                const randomValues = new Uint32Array(1);
+                crypto.getRandomValues(randomValues);
+                const j = randomValues[0] % (i + 1);
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+            return array;
+        }
+
+        function switchScreen(id) {
+            ['screen-home','screen-room','screen-board','screen-gameover'].forEach(hide);
+            if(id) show(id);
+        }
+        function hideActions() {
+            ['action-role','action-vote','action-quest','action-status','action-assassin','action-lady'].forEach(hide);
+        }
+
+        // --- Config & Roles ---
+        const CONFIG = {
+            getTeamSizes: p => ({5:[2,3,2,3,3], 6:[2,3,4,3,4], 7:[2,3,3,4,4], 8:[3,4,4,5,5], 9:[3,4,4,5,5], 10:[3,4,4,5,5]}[p]),
+            getEvilCount: p => p<=6 ? 2 : (p<=9 ? 3 : 4),
+            getRoleDeck(pCount, opts) {
+                let deck = [];
+                let evilsNeeded = this.getEvilCount(pCount);
+                let goodsNeeded = pCount - evilsNeeded;
+                // Good pool
+                deck.push({id:'merlin'}); goodsNeeded--;
+                if(opts.pm && goodsNeeded>0) { deck.push({id:'percival'}); goodsNeeded--; }
+                for(let i=0; i<goodsNeeded; i++) deck.push({id:'servant'+i});
+                // Evil pool
+                deck.push({id:'assassin'}); evilsNeeded--;
+                if(opts.pm && evilsNeeded>0) { deck.push({id:'morgana'}); evilsNeeded--; }
+                if(opts.mo && evilsNeeded>0) { deck.push({id:'mordred'}); evilsNeeded--; }
+                if(opts.ob && evilsNeeded>0) { deck.push({id:'oberon'}); evilsNeeded--; }
+                for(let i=0; i<evilsNeeded; i++) deck.push({id:'minion'+i});
+                return deck;
+            }
+        };
+
+        const ROLES_DB = {
+            merlin: { id:'merlin', name:'梅林', align:'good', img:'assets/merlin.png', emoji:'🧙‍♂️' },
+            percival: { id:'percival', name:'派西維爾', align:'good', img:'assets/percival.png', emoji:'🛡️' },
+            servant: { id:'servant', name:'忠臣', align:'good', img:'assets/servant.png', emoji:'⚔️' },
+            assassin: { id:'assassin', name:'刺客', align:'evil', img:'assets/assassin.png', emoji:'🗡️' },
+            morgana: { id:'morgana', name:'莫甘娜', align:'evil', img:'assets/morgana.png', emoji:'🧛‍♀️' },
+            mordred: { id:'mordred', name:'莫德雷德', align:'evil', img:'assets/mordred.png', emoji:'👑' },
+            oberon: { id:'oberon', name:'奧伯倫', align:'evil', img:'', emoji:'🦇' },
+            minion: { id:'minion', name:'爪牙', align:'evil', img:'', emoji:'🐉' }
+        };
+
+        function fallbackImg(el, emoji) {
+            el.style.display = 'none';
+            el.parentElement.innerHTML = `<div style="font-size:5rem;">${emoji}</div>`;
+        }
+
+        // --- P2P Network (PeerJS) ---
+        let peer = null;
+        let isHost = false;
+        let myName = "";
+        let myId = "";
+        
+        // Host Data
+        let hConns = {}; // { connId: { conn, name, role, isReady, vote, questVote } }
+        let hPlayers = []; // ordered list of connected IDs (for logic)
+        
+        // Game State (Host authoritative)
+        let STATE = {
+            phase: 'LOBBY', // LOBBY, BOARD, TEAM_VOTE, QUEST_VOTE, GAME_OVER
+            round: 0, leaderIdx: 0, hammer: 0, missions: [null,null,null,null,null],
+            team: [], opts: {}, activeTeamVotes: {}, activeQuestVotes: {}, 
+            history: [], winner: null, winDesc: ''
+        };
+        
+        // Client Data
+        let cConn = null;
+        let cView = {}; // The view of STATE pushed by Host
+
+        function genRoomId() {
+            const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+            let res = ''; for(let i=0;i<5;i++) res += chars.charAt(Math.floor(Math.random()*chars.length)); return res;
+        }
+
+        function copyRoomId() {
+            const rid = $('ui-room-id').innerText;
+            if (rid === "已複製！") return;
+            navigator.clipboard.writeText(rid).then(() => {
+                const old = $('ui-room-id').innerText;
+                $('ui-room-id').innerText = "已複製！";
+                $('ui-room-id').classList.add('text-green-400');
+                setTimeout(() => {
+                    $('ui-room-id').innerText = old;
+                    $('ui-room-id').classList.remove('text-green-400');
+                }, 1000);
+            });
+        }
+
+        function createRoom() {
+            myName = $('my-name').value.trim() || '房主';
+            showL('正在建立房間...');
+            isHost = true;
+            let roomId = genRoomId();
+            peer = new Peer('avln-'+roomId); // Prefix to avoid global collision
+            
+            peer.on('open', id => {
+                hideL(); switchScreen('screen-room');
+                $('ui-room-id').innerText = roomId;
+                show('host-opts'); hide('wait-start-msg'); show('btn-start-game');
+                // Auto register self
+                hConns[id] = { conn: null, name: myName, isHost: true };
+                hPlayers.push(id);
+                hostUpdateOpts();
+            });
+            peer.on('error', err => { hideL(); alert("連線伺服器失敗，請稍後再試！錯誤碼: " + err.type); isHost=false; });
+            peer.on('connection', conn => {
+                // Pre-register so hConns[peerId] exists before any data arrives
+                hConns[conn.peer] = { conn: conn, name: '連線中...', isHost: false };
+                conn.on('data', data => hostHandleClientData(conn.peer, data));
+                conn.on('close', () => { delete hConns[conn.peer]; hPlayers = hPlayers.filter(x=>x!==conn.peer); hostBroadcastLobby(); });
+            });
+        }
+
+        function joinRoom() {
+            myName = $('my-name').value.trim() || '玩家' + Math.floor(Math.random()*1000);
+            let rawId = $('join-room-id').value.trim().toUpperCase();
+            if(!rawId) return alert("請輸入房號");
+            showL('連線中...', true);
+            isHost = false;
+            peer = new Peer();
+            peer.on('open', id => {
+                myId = id;
+                cConn = peer.connect('avln-'+rawId);
+                cConn.on('open', () => {
+                    hideL(); switchScreen('screen-room');
+                    // Show room ID for client too
+                    $('ui-room-id').innerText = rawId;
+                    cConn.send({ type: 'JOIN', name: myName });
+                });
+                cConn.on('data', data => clientHandleData(data));
+                cConn.on('close', () => alert("已與房主斷開連線！"));
+                cConn.on('error', err => { hideL(); alert("連線錯誤: "+err.type); });
+            });
+            peer.on('error', err => { hideL(); alert("Peer 錯誤: " + err.type); });
+        }
+
+        // ====== HOST LOGIC ======
+        function hostHandleClientData(peerId, data) {
+            if(data.type === 'JOIN') {
+                if(STATE.phase !== 'LOBBY') { cConn.send({type:'ERROR', msg:'遊戲已開始'}); return; }
+                if(hPlayers.length >= 10) return;
+                hConns[peerId].name = data.name;
+                hPlayers.push(peerId);
+                hostBroadcastLobby();
+            } else if(data.type === 'ACTION') {
+                hostProcessAction(peerId, data.action, data.payload);
+            }
+        }
+
+        function hostUpdateOpts() {
+            STATE.opts = { pm:$('opt-pm').checked, mo:$('opt-mo').checked, ob:$('opt-ob').checked, lady:$('opt-lady').checked };
+            hostBroadcastLobby();
+        }
+
+        function hostBroadcastLobby() {
+            let plist = hPlayers.map(pid => hConns[pid].name);
+            $('ui-room-count').innerText = hPlayers.length;
+            $('ui-room-players').innerHTML = plist.map(n=>`<li>👤 ${n}</li>`).join('');
+            
+            // Send to clients
+            hPlayers.forEach(pid => {
+                if(pid === peer.id) return; // skip self network send
+                hConns[pid].conn.send({ type: 'LOBBY_SYNC', players: plist, opts: STATE.opts });
+            });
+        }
+
+        function hostStartGame() {
+            if(hPlayers.length < 5) return alert("人數不足 5 人！");
+            if(STATE.opts.lady && hPlayers.length < 7) return alert("湖中女神需要 7 人以上才可使用！請關閉湖中女神或增加人數。");
+            
+            let eMax = CONFIG.getEvilCount(hPlayers.length);
+            let eSel = 1 + (STATE.opts.pm?1:0) + (STATE.opts.mo?1:0) + (STATE.opts.ob?1:0);
+            if(eSel > eMax) return alert("選擇的壞人組合超出身分上限，請減少壞人！");
+
+            // 1. First, randomize the player seating order itself (break join-order)
+            shuffle(hPlayers);
+
+            // 2. Then, shuffle the role deck
+            let deck = shuffle(CONFIG.getRoleDeck(hPlayers.length, STATE.opts));
+            
+            // 3. Assign shuffled roles to shuffled players
+            hPlayers.forEach((pid, i) => {
+                hConns[pid].role = ROLES_DB[deck[i].id.replace(/\d/,'')];
+            });
+
+            // Vision Logic
+            hPlayers.forEach(pid => {
+                let p = hConns[pid];
+                let evilTeam = hPlayers.filter(x=>hConns[x].role.align==='evil' && hConns[x].role.id!=='oberon').map(x=>hConns[x].name).join('、');
+                let evilsForMerlin = hPlayers.filter(x=>hConns[x].role.align==='evil' && hConns[x].role.id!=='mordred').map(x=>hConns[x].name).join('、');
+                let merlinMorgana = hPlayers.filter(x=>['merlin','morgana'].includes(hConns[x].role.id)).sort(()=>Math.random()-0.5).map(x=>hConns[x].name).join('、');
+                
+                if(p.role.id === 'merlin') p.info = `看見壞人(無視莫德雷德)：<br><span class="text-red-700">${evilsForMerlin||'無'}</span>`;
+                else if(p.role.id === 'percival') p.info = `看見【梅林/莫甘娜】：<br><span class="text-purple-700">${merlinMorgana}</span>`;
+                else if(p.role.id === 'oberon') p.info = `被孤立的壞人，看不見同伴。`;
+                else if(p.role.align === 'evil') p.info = `你的壞人同伴有：<br><span class="text-red-700">${evilTeam}</span>`;
+                else p.info = `普通好人。`;
+            });
+
+            STATE.phase = 'BOARD';
+            STATE.round = 0; STATE.hammer = 0; STATE.missions = [null,null,null,null,null];
+            STATE.leaderIdx = Math.floor(Math.random()*hPlayers.length);
+            STATE.history = [];
+            STATE.ladyResults = []; // New pool for private results
+            
+            // Lady of the Lake Initialization
+            if(STATE.opts.lady) {
+                STATE.ladyHolder = (STATE.leaderIdx + hPlayers.length - 1) % hPlayers.length;
+                STATE.ladyHistory = [STATE.ladyHolder]; // Track all past holders
+                STATE.history.push(`💙 湖中女神起始由 <b>${hConns[hPlayers[STATE.ladyHolder]].name}</b> 持有`);
+            }
+            
+            hostBroadcastState();
+        }
+
+        function hostProcessAction(pid, action, payload) {
+            let pIdx = hPlayers.indexOf(pid);
+            if(action === 'SELECT_TEAM' && pIdx === STATE.leaderIdx && STATE.phase === 'BOARD') {
+                STATE.team = payload; // array of indices
+                hostBroadcastState();
+            } else if(action === 'PROPOSE' && pIdx === STATE.leaderIdx && STATE.phase === 'BOARD') {
+                STATE.phase = 'TEAM_VOTE';
+                STATE.activeTeamVotes = {};
+                hostBroadcastState();
+            } else if(action === 'VOTE_TEAM' && STATE.phase === 'TEAM_VOTE') {
+                STATE.activeTeamVotes[pid] = payload;
+                if(Object.keys(STATE.activeTeamVotes).length === hPlayers.length) {
+                    processTeamVoteResults();
+                } else hostBroadcastState();
+            } else if(action === 'VOTE_QUEST' && STATE.phase === 'QUEST_VOTE') {
+                STATE.activeQuestVotes[pid] = payload;
+                if(Object.keys(STATE.activeQuestVotes).length === STATE.team.length) {
+                    processQuestResults();
+                } else hostBroadcastState();
+            } else if(action === 'ASSASSIN_KILL' && STATE.phase === 'ASSASSIN' && pid === STATE.assassinPid) {
+                handleAssassinKill(payload); // payload = target peerId
+            } else if(action === 'LADY_CHECK' && STATE.phase === 'LADY_CHECK' && pIdx === STATE.ladyHolder) {
+                let targetIdx = payload;
+                let targetPid = hPlayers[targetIdx];
+                let target = hConns[targetPid];
+                let align = target.role.align === 'good' ? '🔹 好人陣營' : '🔸 壞人陣營';
+
+                STATE.history.push(`💙 女神查驗: <b>${hConns[hPlayers[STATE.ladyHolder]].name}</b> 查驗了 <b>${target.name}</b>`);
+
+                let holderPid = hPlayers[STATE.ladyHolder];
+                if(!STATE.ladyResults) STATE.ladyResults = [];
+                STATE.ladyResults.push({ holderPid: holderPid, targetName: target.name, align: align });
+
+                if(holderPid === peer.id) {
+                    showLadyResult(target.name, align);
+                } else {
+                    hConns[holderPid].conn.send({ type: 'LADY_RESULT', targetName: target.name, align: align });
+                }
+                // Keep track of next holder but don't transition round yet
+                STATE.nextLadyHolder = targetIdx;
+
+                // Host broadcast once to update history for others, but phase remains LADY_CHECK
+                hostBroadcastState();
+            }
+ else if(action === 'LADY_DONE' && STATE.phase === 'LADY_CHECK' && pIdx === STATE.ladyHolder) {
+                STATE.ladyHolder = STATE.nextLadyHolder;
+                if(!STATE.ladyHistory) STATE.ladyHistory = [];
+                STATE.ladyHistory.push(STATE.ladyHolder);
+                
+                // Now officially move to next round
+                STATE.round++;
+                STATE.leaderIdx = (STATE.leaderIdx + 1) % hPlayers.length;
+                STATE.team = [];
+                STATE.phase = 'BOARD';
+                hostBroadcastState();
+            }
+        }
+
+        function processTeamVoteResults() {
+            let yCount = 0;
+            let voteLines = hPlayers.map(pid => {
+                let v = STATE.activeTeamVotes[pid]; if(v) yCount++;
+                return `${hConns[pid].name}:${v?'✅':'❌'}`;
+            });
+            let pass = yCount > hPlayers.length/2;
+            let teamStr = STATE.team.map(i=>hConns[hPlayers[i]].name).join('、');
+
+            STATE.history.push(
+                `📢 R${STATE.round+1}-提案${STATE.hammer+1} (隊長:${hConns[hPlayers[STATE.leaderIdx]].name}) | 隊伍:${teamStr} | ${pass?'✅通過':'❌否決'}` +
+                `<br><span class="text-xs opacity-70">${voteLines.join('  ')}</span>`
+            );
+            
+            if(pass) {
+                STATE.hammer = 0;
+                STATE.phase = 'QUEST_VOTE';
+                STATE.activeQuestVotes = {};
+            } else {
+                STATE.hammer++;
+                if(STATE.hammer >= 5) { STATE.phase = 'GAME_OVER'; STATE.winner = 'evil'; STATE.winDesc = '連續五次否決，壞人獲勝'; }
+                else { STATE.phase = 'BOARD'; STATE.leaderIdx = (STATE.leaderIdx+1)%hPlayers.length; STATE.team = []; }
+            }
+            hostBroadcastState();
+        }
+
+        function processQuestResults() {
+            let fails = 0;
+            Object.values(STATE.activeQuestVotes).forEach(v => { if(!v) fails++; });
+            // Two-fail rule: 7+ players, 4th mission (index 3)
+            let reqFails = (hPlayers.length >= 7 && STATE.round === 3) ? 2 : 1;
+            let pass = fails < reqFails;
+            let teamStr = STATE.team.map(i=>hConns[hPlayers[i]].name).join('、');
+
+            STATE.missions[STATE.round] = pass;
+            STATE.history.push(
+                `${pass?'🏆':'💀'} R${STATE.round+1} 任務${pass?'成功':'失敗'} | 出任務:${teamStr}` +
+                (fails > 0 ? `<br><span class="text-xs text-red-400">出現 ${fails} 張失敗票</span>` : '')
+            );
+
+            // Broadcast mission result dialog to all players
+            hPlayers.forEach(pid => {
+                if(pid === peer.id) showQuestResult(pass, fails);
+                else hConns[pid].conn.send({ type: 'QUEST_RESULT', pass, fails });
+            });
+
+            // Delayed transition to allow the dialog to be seen
+            setTimeout(() => {
+                let w = STATE.missions.filter(m=>m===true).length;
+                let f = STATE.missions.filter(m=>m===false).length;
+
+                if(f>=3) { 
+                    STATE.phase = 'GAME_OVER'; STATE.winner = 'evil'; STATE.winDesc = '破壞三次任務，壞人獲勝'; 
+                    hostBroadcastState();
+                } else if(w>=3) {
+                    STATE.phase = 'ASSASSIN';
+                    STATE.assassinPid = hPlayers.find(pid => hConns[pid].role.id === 'assassin');
+                    hostBroadcastState();
+                } else {
+                    // Check Lady of the Lake trigger
+                    if(STATE.opts.lady && [1, 2, 3].includes(STATE.round)) {
+                        STATE.phase = 'LADY_CHECK';
+                    } else {
+                        STATE.round++; 
+                        STATE.leaderIdx = (STATE.leaderIdx+1)%hPlayers.length; 
+                        STATE.team = []; 
+                        STATE.phase = 'BOARD';
+                    }
+                    hostBroadcastState();
+                }
+            }, 3500); 
+        }
+
+        function handleAssassinKill(targetPid) {
+            let target = hConns[targetPid];
+            if(target.role.id === 'merlin') {
+                STATE.phase = 'GAME_OVER'; STATE.winner = 'evil';
+                STATE.winDesc = `刺客精準刺殺了梅林 (${target.name})！壞人逆轉勝利！`;
+            } else {
+                STATE.phase = 'GAME_OVER'; STATE.winner = 'good';
+                STATE.winDesc = `刺客錯殺了 ${target.name}，梅林存活！好人陣營獲勝！`;
+            }
+            hostBroadcastState();
+        }
+
+        function hostBroadcastState() {
+            if(isHost) renderUI(hostCraftState(peer.id)); // update self
+            hPlayers.forEach(pid => {
+                if(pid !== peer.id) hConns[pid].conn.send({ type: 'STATE_SYNC', state: hostCraftState(pid) });
+            });
+        }
+
+        function hostCraftState(pid) {
+            // Strip hidden roles from other players for this client
+            let myRole = hConns[pid].role;
+            let strippedPlayers = hPlayers.map((id, i) => {
+                return { name: hConns[id].name, idx: i, id: id };
+            });
+            
+            // Merge public history with private lady results for this specific user
+            let personalHistory = [...STATE.history];
+            (STATE.ladyResults || []).forEach(res => {
+                if(res.holderPid === pid) {
+                    personalHistory.push(`<span class="text-blue-300">🔍 [私密結果] 你查驗了 ${res.targetName}，結果為: ${res.align}</span>`);
+                }
+            });
+
+            // Two-fail rule: 7+ players, 4th mission (index 3)
+            let reqFails = (hPlayers.length >= 7 && STATE.round === 3) ? 2 : 1;
+
+            // For game over, reveal all
+            if(STATE.phase === 'GAME_OVER') {
+                strippedPlayers = hPlayers.map((id, i) => ({ name: hConns[id].name, idx: i, role: hConns[id].role }));
+            }
+
+            return {
+                phase: STATE.phase, round: STATE.round, leaderIdx: STATE.leaderIdx, hammer: STATE.hammer,
+                missions: STATE.missions, team: STATE.team, opts: STATE.opts, 
+                winner: STATE.winner, winDesc: STATE.winDesc,
+                myIdx: hPlayers.indexOf(pid),
+                myRole: myRole,
+                myInfo: hConns[pid].info,
+                players: strippedPlayers,
+                reqSize: CONFIG.getTeamSizes(hPlayers.length)[STATE.round] || 0,
+                reqFails: reqFails,
+                hasVotedTeam: STATE.activeTeamVotes[pid] !== undefined,
+                hasVotedQuest: STATE.activeQuestVotes[pid] !== undefined,
+                votedPids: Object.keys(STATE.activeTeamVotes), // Who has voted
+                assassinPid: STATE.assassinPid || null,
+                ladyHolder: STATE.ladyHolder,
+                ladyHistory: STATE.ladyHistory || [],
+                history: personalHistory // Personalized history
+            };
+        }
+
+        // ====== CLIENT LOGIC ======
+        function clientHandleData(data) {
+            if(data.type === 'LOBBY_SYNC') {
+                $('ui-room-count').innerText = data.players.length;
+                $('ui-room-players').innerHTML = data.players.map(n=>`<li>👤 ${n}</li>`).join('');
+                $('client-opts-view').innerHTML = `規則：${data.opts.pm?'派西/莫甘娜 ':''}${data.opts.mo?'莫德雷德 ':''}${data.opts.ob?'奧伯倫 ':''}${data.opts.lady?'湖中女神':''}`;
+            } else if(data.type === 'STATE_SYNC') {
+                renderUI(data.state);
+            } else if(data.type === 'LADY_RESULT') {
+                showLadyResult(data.targetName, data.align);
+            } else if(data.type === 'QUEST_RESULT') {
+                showQuestResult(data.pass, data.fails);
+            }
+        }
+
+        function showQuestResult(pass, fails) {
+            window.isShowingResult = true;
+            show('overlay-action'); hideActions(); show('action-status');
+            $('status-title').innerText = pass ? "🏆 任務成功" : "💀 任務失敗";
+            $('status-desc').innerHTML = `
+                <div class="text-4xl mb-4">${pass?'🎉':'💥'}</div>
+                <div class="text-lg font-bold mb-2">出現了 <span class="text-red-500">${fails}</span> 張失敗票</div>
+                <div class="text-xs text-gray-500 mt-4">此訊息將於 3 秒後自動關閉...</div>
+            `;
+            setTimeout(() => {
+                window.isShowingResult = false;
+                hide('overlay-action');
+            }, 3000);
+        }
+
+        function showLadyResult(targetName, align) {
+            window.isShowingResult = true;
+            show('overlay-action'); hideActions(); show('action-status');
+            $('status-title').innerText = "💙 女神查驗結果";
+            $('status-desc').innerHTML = `
+                <div class="p-4 bg-white/10 rounded-lg mb-4">
+                    玩家 <span class="text-yellow-500 font-bold">${targetName}</span> 的陣營為：<br>
+                    <div class="text-2xl font-bold mt-2 ${align.includes('好人')?'text-blue-700':'text-red-700'}">${align}</div>
+                </div>
+                <p class="text-xs text-gray-400">視窗將於 3 秒後自動關閉並進入下一回合...</p>
+            `;
+            
+            setTimeout(() => {
+                window.isShowingResult = false;
+                hide('overlay-action');
+                sendAction('LADY_DONE');
+            }, 3000);
+        }
+
+        function sendAction(action, payload) {
+            if(isHost) hostProcessAction(peer.id, action, payload);
+            else cConn.send({ type: 'ACTION', action, payload });
+        }
+
+        // ====== UI RENDER (Shared) ======
+        function renderUI(state) {
+            cView = state;
+            switchScreen('screen-board');
+            if(!window.isShowingResult) {
+                hide('overlay-action'); hideActions();
+            }
+            
+            if(state.phase === 'GAME_OVER') {
+                switchScreen('screen-gameover');
+                $('go-title').innerText = state.winner==='good' ? '🗡️ 亞瑟陣營獲勝' : '🐉 壞人陣營獲勝';
+                $('go-title').className = `text-4xl font-bold mb-4 ${state.winner==='good'?'text-blue-500':'text-red-500'}`;
+                $('go-desc').innerText = state.winDesc;
+                $('go-roles').innerHTML = state.players.map(p=>`<div class="flex justify-between border-b border-gray-700 py-2"><span class="font-bold text-white">${p.name}</span><span class="${p.role.align==='good'?'text-blue-300':'text-red-300'}">${p.role.emoji} ${p.role.name}</span></div>`).join('');
+                return;
+            }
+
+            // Board Header
+            $('ui-round').innerText = state.round + 1;
+            $('ui-hammer').innerText = state.hammer;
+            $('ui-mission-track').innerHTML = state.missions.map((m,i)=> {
+                let s = "bg-gray-800 text-gray-500", t = CONFIG.getTeamSizes(state.players.length)[i];
+                let sub = ""; // extra rule text
+                if (state.players.length >= 7 && i === 3) sub = "<div class='text-[8px] absolute -bottom-5 text-red-400 whitespace-nowrap font-black'>需2失敗</div>";
+                
+                if(m===true) { s="bg-blue-600 text-white"; t='🏆'; }
+                if(m===false) { s="bg-red-600 text-white"; t='💀'; }
+                if(i===state.round && m===null) { s="bg-yellow-600 text-white animate-pulse shadow-[0_0_15px_#ca8a04]"; }
+                return `<div class="relative flex flex-col items-center"><div class="w-10 h-10 rounded-full border-2 flex items-center justify-center font-bold text-lg ${s} shrink-0">${t}</div>${sub}</div>`;
+            }).join('');
+
+            $('ui-leader').innerText = state.players[state.leaderIdx].name;
+            $('ui-needs').innerText = state.reqSize;
+            if(state.reqFails === 2) $('ui-needs').innerHTML += " <span class='text-[10px] text-red-400 font-black'>(需2失敗票)</span>";
+            
+            // Buttons row
+            const btnRow = `
+                <div class="flex gap-2 mb-2">
+                    <button onclick="showRoleOverlay()" class="bg-gray-800 px-3 py-1.5 rounded text-xs border border-gray-600 text-blue-300 shadow-sm"><i class="fa-solid fa-eye mr-1"></i> 看身分</button>
+                    <button onclick="showHistory()" class="bg-gray-800 px-3 py-1.5 rounded text-xs border border-gray-600 text-yellow-500 shadow-sm"><i class="fa-solid fa-scroll mr-1"></i> 紀錄</button>
+                </div>
+            `;
+            // Inject History button near Role button if needed, but let's just update the top bar
+            document.querySelector('.wood-panel .flex.justify-between').innerHTML = `
+                <span class="text-yellow-500 font-bold">回合 <span id="ui-round">${state.round+1}</span>/5</span>
+                <div class="flex gap-1">
+                    <button onclick="showRoleOverlay()" class="bg-gray-800 px-2 py-1 rounded text-[10px] border border-gray-600 text-blue-300">身分</button>
+                    <button onclick="showHistory()" class="bg-gray-800 px-2 py-1 rounded text-[10px] border border-gray-600 text-yellow-500">紀錄</button>
+                </div>
+                <span class="text-red-400 text-xs">失敗紀錄: <span id="ui-hammer">${state.hammer}</span>/5</span>
+            `;
+
+            // Logs
+            $('ui-logs').innerHTML = state.history.slice(-3).map(x=>`<div>${x}</div>`).reverse().join('');
+
+            // Players list
+            let isLeader = state.myIdx === state.leaderIdx;
+            $('ui-players-list').innerHTML = state.players.map((p,i) => {
+                let isTeam = state.team.includes(i);
+                let isVoted = state.phase === 'TEAM_VOTE' && state.votedPids.includes(p.id);
+                let isLady = state.opts.lady && state.ladyHolder === i;
+                
+                let cx = isTeam ? 'bg-orange-900 border-yellow-500 shadow-md' : 'glass-panel border-transparent opacity-80';
+                return `<div class="${cx} border-2 rounded-xl p-2 flex items-center justify-between transition-all ${isLeader&&state.phase==='BOARD'?'cursor-pointer active:scale-95':''}" 
+                        onclick="if(${isLeader} && '${state.phase}'==='BOARD') toggleTeam(${i})">
+                    <div class="flex items-center gap-3 w-full">
+                        <div class="relative">
+                            <div class="w-8 h-8 rounded-full bg-gray-800 flex shrink-0 items-center justify-center text-lg shadow-inner border border-gray-600">${i===state.leaderIdx?'👑':'👤'}</div>
+                            ${isVoted ? '<div class="absolute -top-1 -right-1 w-3 h-3 bg-green-500 rounded-full border border-white animate-pulse"></div>' : ''}
+                        </div>
+                        <div class="flex flex-col">
+                            <span class="font-bold text-base truncate ${isTeam?'text-yellow-400':'text-gray-200'}">${p.name} ${i===state.myIdx?'(你)':''}</span>
+                            ${isLady ? '<span class="text-[10px] text-blue-400 font-bold leading-tight"><i class="fa-solid fa-water"></i> 湖中女神持有者</span>' : ''}
+                        </div>
+                    </div>
+                    <div class="text-xl shrink-0">${isTeam?'✅':''}</div>
+                </div>`;
+            }).join('');
+
+            // Actions Bottom
+            if(state.phase === 'BOARD') {
+                if(isLeader) {
+                    if(state.team.length === state.reqSize) $('ui-board-actions').innerHTML = `<button onclick="sendAction('PROPOSE')" class="btn-game w-full max-w-sm p-4 bg-yellow-600 text-white font-bold text-xl rounded-xl shadow-[0_0_20px_rgba(202,138,4,0.6)] animate-pop border-b-4 border-yellow-800">☝️ 提名此隊伍</button>`;
+                    else $('ui-board-actions').innerHTML = `<div class="w-full max-w-sm p-4 glass-panel border border-gray-600 text-yellow-500 font-bold rounded-xl text-center shadow-lg">請選擇 ${state.reqSize} 人 (已選 ${state.team.length})</div>`;
+                } else {
+                    $('ui-board-actions').innerHTML = `<div class="w-full max-w-sm p-4 glass-panel border border-gray-600 text-gray-400 font-bold rounded-xl text-center shadow-lg">等待隊長挑選隊伍...</div>`;
+                }
+            } else $('ui-board-actions').innerHTML = ''; 
+
+            // Modal Phases
+            if (window.isShowingResult) return; // Skip rendering action modals if a result is being shown
+
+            if(state.phase === 'TEAM_VOTE') {
+                show('overlay-action'); show('action-vote');
+                $('vote-team-members').innerText = state.team.map(i=>state.players[i].name).join('、');
+                if(state.hasVotedTeam) { hide('vote-btns'); show('vote-wait'); }
+                else { show('vote-btns'); hide('vote-wait'); }
+            } else if(state.phase === 'QUEST_VOTE') {
+                show('overlay-action'); 
+                if(state.team.includes(state.myIdx)) {
+                    show('action-quest');
+                    let warning = state.myRole.align === 'good' ? "好人只能出成功票！" : "壞人可自由選擇！";
+                    if(state.reqFails === 2) warning += "<br><span class='text-red-600 underline font-black'>⚠️ 此任務需要 2 張失敗票才會失敗</span>";
+                    $('quest-warning').innerHTML = warning;
+                    
+                    if(state.myRole.align === 'good') hide('btn-quest-fail');
+                    else show('btn-quest-fail');
+
+                    if(state.hasVotedQuest) { hide('quest-btns'); show('quest-wait'); }
+                    else { show('quest-btns'); hide('quest-wait'); }
+                } else {
+                    show('action-status');
+                    $('status-title').innerText = "出任務中...";
+                    $('status-desc').innerText = "等待出任務的玩家暗投...";
+                }
+            } else if(state.phase === 'ASSASSIN') {
+                show('overlay-action'); show('action-assassin');
+                let isAssassin = state.myRole && state.myRole.id === 'assassin';
+                if(isAssassin) {
+                    hide('assassin-wait');
+                    $('assassin-targets').innerHTML = state.players.map((p,i) => {
+                        if(p.idx === state.myIdx) return '';
+                        return `<button onclick="sendAction('ASSASSIN_KILL','${p.id}')" class="btn-game w-full p-3 bg-red-900 text-white rounded font-bold mb-1">${p.name}</button>`;
+                    }).join('');
+                } else {
+                    $('assassin-targets').innerHTML = '';
+                    show('assassin-wait');
+                }
+            } else if(state.phase === 'LADY_CHECK') {
+                show('overlay-action'); show('action-lady');
+                let isLadyHolder = state.myIdx === state.ladyHolder;
+                if(isLadyHolder) {
+                    hide('lady-wait');
+                    $('lady-targets').innerHTML = state.players.map((p,i) => {
+                        if(state.ladyHistory.includes(i)) return ''; // Cannot check past holders
+                        return `<button onclick="sendAction('LADY_CHECK', ${i})" class="btn-game w-full p-3 bg-blue-900 text-white rounded font-bold mb-1">${p.name}</button>`;
+                    }).join('');
+                } else {
+                    $('lady-targets').innerHTML = '';
+                    show('lady-wait');
+                }
+            }
+            
+            if(state.round === 0 && !window.hasSeenRole) { showRoleOverlay(); window.hasSeenRole = true; }
+        }
+
+        function toggleTeam(i) {
+            let t = [...cView.team];
+            if(t.includes(i)) t = t.filter(x=>x!==i);
+            else if(t.length < cView.reqSize) t.push(i);
+            sendAction('SELECT_TEAM', t);
+        }
+
+        function showRoleOverlay() {
+            if(!cView.myRole) return;
+            show('overlay-action'); hideActions(); show('action-role');
+            let box = $('role-img-box');
+            box.innerHTML = `<img src="${cView.myRole.img}" onerror="fallbackImg(this, '${cView.myRole.emoji}')">`;
+            $('role-name').innerText = cView.myRole.name;
+            let isGood = cView.myRole.align==='good';
+            $('role-align').innerText = isGood ? '🔹 亞瑟陣營(好人)' : '🔸 莫德雷德陣營(壞人)';
+            $('role-align').className = `text-xs font-bold rounded-full px-2 py-1 inline-block mb-4 text-white ${isGood?'bg-blue-600':'bg-red-700'}`;
+            $('role-info').innerHTML = cView.myInfo;
+        }
+
+        function showHistory() {
+            show('overlay-action'); hideActions(); show('action-status');
+            $('status-title').innerText = "歷史紀錄";
+            $('status-desc').innerHTML = `<div class="text-left max-h-64 overflow-y-auto space-y-2 mt-4 text-xs">${cView.history.map(x=>`<div class="p-2 bg-black/10 rounded">${x}</div>`).reverse().join('')}</div>`;
+            const closeBtn = document.createElement('button');
+            closeBtn.className = "btn-game mt-4 w-full p-2 bg-gray-700 text-white rounded font-bold shadow-md";
+            closeBtn.innerText = "關閉紀錄";
+            closeBtn.onclick = () => hide('overlay-action');
+            $('status-desc').appendChild(closeBtn);
+        }
+
+        // Init completed
+    </script>
+</body>
+</html>
